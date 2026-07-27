@@ -604,13 +604,18 @@
       let rank = 1;
       querySnapshot.forEach((doc) => {
         const data = doc.data();
+
+        const pts = data.points || {};
+        const total = typeof pts === 'number' ? pts : (pts.total || 0);
+
+        // ✅ 포인트가 1 미만(0 이하)인 유저는 리스트에 추가하지 않고 건너뛰기
+        if (total < 1) return;
+
         let rankIcon = `<strong>${rank}</strong>.`;
         if(rank === 1) rankIcon = '🥇';
         else if(rank === 2) rankIcon = '🥈';
         else if(rank === 3) rankIcon = '🥉';
 
-        const pts = data.points || {};
-        const total = typeof pts === 'number' ? pts : (pts.total || 0);
         const choi = pts.choiagain || 0;
         const dalta = pts.dalta20 || 0;
         const daa = pts.daarung22 || 0;
@@ -638,7 +643,7 @@
         rank++;
       });
       
-      if(html === '') html = '<div style="text-align:center; padding: 20px;">등록된 유저 정보가 없습니다.</div>';
+      if(html === '') html = '<div style="text-align:center; padding: 20px;">등록된 유저 정보가 없거나, 아직 포인트를 획득한 유저가 없습니다.</div>';
       rankingListEl.innerHTML = html;
     } catch (error) {
       console.error(error);
