@@ -88,6 +88,7 @@
   }
   .theme-toggle:hover, .btn-ghost:hover{background:var(--surface-2);color:var(--text);}
   .theme-toggle svg{width:14px;height:14px;flex-shrink:0;}
+  .rank-period-btn.is-active{background:var(--accent-dim);border-color:var(--accent);color:var(--accent);font-weight:700;}
 
   .user-points { color: var(--caution); font-weight: 700; font-family: 'JetBrains Mono', monospace; margin-left: 4px; }
 
@@ -393,11 +394,15 @@
 <div class="modal-overlay" id="rankingModal">
   <div class="modal-content" style="width: 540px; flex-direction: column;">
     <button class="modal-close" id="rankingModalClose">✕</button>
-    <div class="modal-pane" style="padding-bottom: 20px; border-bottom: 1px solid var(--border);">
+    <div class="modal-pane" style="padding-bottom: 16px; border-bottom: 1px solid var(--border); gap: 12px;">
       <h3 class="modal-title" style="margin: 0; font-size: 18px; display:flex; align-items:center; gap:8px;">
         <span id="rankTitleText">🏆 포인트 랭킹 (Top 10)</span>
         <span style="font-size:12px; font-weight:400; color:var(--text-muted); background:var(--surface-2); padding:2px 8px; border-radius:4px;">10분마다 최신화</span>
       </h3>
+      <div style="display:flex; gap:6px;">
+        <button class="btn-ghost rank-period-btn is-active" id="rankPeriodCurrentBtn" data-period="current" style="padding:6px 13px; font-size:12px;">이번달</button>
+        <button class="btn-ghost rank-period-btn" id="rankPeriodPrevBtn" data-period="prev" style="padding:6px 13px; font-size:12px;">지난달</button>
+      </div>
     </div>
     <div class="modal-pane" style="padding-top: 0; overflow-y: auto; max-height: 60vh;">
       <div id="rankingList" style="display:flex; flex-direction:column;">
@@ -429,6 +434,23 @@
 
   /* ---- 로컬 스토리지 키 정의 ---- */
   const AUTO_LOGIN_KEY = 'vod-auto-login-id';
+
+  /* ---- 월간 랭킹 초기화용 기간(period) 헬퍼 (한국시간 KST 기준) ---- */
+  function getKstNow() {
+    return new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' }));
+  }
+  function getPeriodKey(d = getKstNow()) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }
+  function getPrevPeriodKey(d = getKstNow()) {
+    const p = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+    return `${p.getFullYear()}-${String(p.getMonth() + 1).padStart(2, '0')}`;
+  }
+  function periodLabel(key) {
+    const parts = key.split('-');
+    return `${parseInt(parts[1], 10)}월`;
+  }
+  const EMPTY_POINTS = { total: 0, choiagain: 0, dalta20: 0, daarung22: 0, kjhh0029: 0 };
 
   /* ---- 유저 상태 및 포인트 타이머 로직 (쓰기 지연 최적화) ---- */
   let currentUser = null;
@@ -463,11 +485,45 @@
     }
   }
 
+  /* ---- 월간 랭킹 초기화 (매월 1일 00시 KST, 로그인 시 및 시청 중 1분마다 체크) ---- */
+  async function checkAndRolloverMonth() {
+    if (!currentUser) return;
+    const nowKey = getPeriodKey();
+
+    if (!currentUser.periodKey) {
+      // 기존 유저에게 처음 도입되는 필드 — 지금까지의 포인트를 지난달 것으로 잘못 초기화하지 않도록 기록만 남김
+      currentUser.periodKey = nowKey;
+      try { await updateDoc(doc(db, "VOD뷰어", currentUser.id), { periodKey: nowKey }); } catch (e) { console.error("periodKey 초기화 실패", e); }
+      return;
+    }
+
+    if (currentUser.periodKey === nowKey) return;
+
+    const prevKey = currentUser.periodKey;
+    const snapshot = { ...currentUser.points };
+
+    try {
+      await updateDoc(doc(db, "VOD뷰어", currentUser.id), {
+        [`history.${prevKey}`]: snapshot,
+        points: { ...EMPTY_POINTS },
+        periodKey: nowKey
+      });
+      currentUser.points = { ...EMPTY_POINTS };
+      currentUser.periodKey = nowKey;
+      pendingPoints = { total: 0 };
+      updateUIWithPoints();
+    } catch (e) {
+      console.error("월간 순위 초기화 실패", e);
+    }
+  }
+
   function updatePointsTimer() {
     if (openPlayers.length > 0 && currentUser) {
       
       if (!pointAccumulateInterval) {
-        pointAccumulateInterval = setInterval(() => {
+        pointAccumulateInterval = setInterval(async () => {
+          if(openPlayers.length === 0 || !currentUser) return;
+          await checkAndRolloverMonth();
           if(openPlayers.length === 0 || !currentUser) return;
           
           openPlayers.forEach(p => {
@@ -520,7 +576,7 @@
       if (snap.exists()) return alert("이미 존재하는 아이디입니다.");
       
       const initialPoints = { total: 0, choiagain: 0, dalta20: 0, daarung22: 0, kjhh0029: 0 };
-      await setDoc(userRef, { nickname: nick, id: id, password: pw, points: initialPoints });
+      await setDoc(userRef, { nickname: nick, id: id, password: pw, points: initialPoints, periodKey: getPeriodKey(), history: {} });
       alert("가입이 완료되었습니다. 오른쪽 로그인 폼에서 로그인해주세요.");
       $('#regNickname').value = ''; $('#regId').value = ''; $('#regPw').value = '';
     } catch (error) {
@@ -554,6 +610,7 @@
       currentUser = { 
         id: id, 
         nickname: userData.nickname, 
+        periodKey: userData.periodKey || null,
         points: {
           total: totalPoints,
           choiagain: dbPoints.choiagain || 0,
@@ -562,6 +619,8 @@
           kjhh0029: dbPoints.kjhh0029 || 0
         } 
       };
+
+      await checkAndRolloverMonth();
 
       localStorage.setItem(AUTO_LOGIN_KEY, id);
       updateUIWithPoints();
@@ -601,38 +660,48 @@
   });
 
 
-  /* ---- 순위(랭킹) 기능 모달 연동 (Top 10 제한 및 10분 캐시) ---- */
+  /* ---- 순위(랭킹) 기능 모달 연동 (Top 10 제한, 10분 캐시, 이번달/지난달 전환) ---- */
   const rankingBtn = $('#rankingBtn');
   const rankingModal = $('#rankingModal');
   const rankingModalClose = $('#rankingModalClose');
   const rankingListEl = $('#rankingList');
+  const rankPeriodCurrentBtn = $('#rankPeriodCurrentBtn');
+  const rankPeriodPrevBtn = $('#rankPeriodPrevBtn');
   const rankingCache = {}; 
+  let selectedRankPeriod = 'current'; // 'current' | 'prev'
 
-  rankingBtn.addEventListener('click', async () => {
-    
-    let titleText = '🏆 종합 포인트 랭킹 (Top 10)';
+  async function loadRanking() {
+    const nowKey = getPeriodKey();
+    const prevKey = getPrevPeriodKey();
+    const isPrev = selectedRankPeriod === 'prev';
+
+    let titleText = isPrev
+      ? `🏆 종합 포인트 랭킹 (Top 10) · ${periodLabel(prevKey)}`
+      : `🏆 종합 포인트 랭킹 (Top 10) · ${periodLabel(nowKey)}`;
     if (selectedStreamerFilter !== 'all') {
       const s = streamers.find(s => s.id === selectedStreamerFilter);
       const nick = s ? (s.nickname || s.id) : selectedStreamerFilter;
-      titleText = `🏆 ${nick} 포인트 랭킹 (Top 10)`;
+      titleText = isPrev
+        ? `🏆 ${nick} 포인트 랭킹 (Top 10) · ${periodLabel(prevKey)}`
+        : `🏆 ${nick} 포인트 랭킹 (Top 10) · ${periodLabel(nowKey)}`;
     }
     $('#rankTitleText').textContent = titleText;
-    rankingModal.style.display = 'flex';
 
     const now = Date.now();
-    const cacheKey = selectedStreamerFilter;
+    const cacheKey = `${selectedRankPeriod}_${selectedStreamerFilter}`;
     const cache = rankingCache[cacheKey];
-    
+
     // 10분 이내 조회 기록이 있으면 캐시 사용
     if (cache && (now - cache.time < 600000)) {
       rankingListEl.innerHTML = cache.html;
-      return; 
+      return;
     }
 
     rankingListEl.innerHTML = '<div style="text-align:center; padding: 20px; color: var(--text-muted);">불러오는 중...</div>';
 
     try {
-      const orderField = selectedStreamerFilter === 'all' ? "points.total" : `points.${selectedStreamerFilter}`;
+      const pointsField = isPrev ? `history.${prevKey}` : 'points';
+      const orderField = selectedStreamerFilter === 'all' ? `${pointsField}.total` : `${pointsField}.${selectedStreamerFilter}`;
       // limit(10)으로 변경하여 상위 10개만 불러오도록 설정
       const q = query(collection(db, "VOD뷰어"), orderBy(orderField, "desc"), limit(10));
       const querySnapshot = await getDocs(q);
@@ -641,7 +710,7 @@
       let rank = 1;
       querySnapshot.forEach((doc) => {
         const data = doc.data();
-        const pts = data.points || {};
+        const pts = (isPrev ? (data.history || {})[prevKey] : data.points) || {};
         const total = typeof pts === 'number' ? pts : (pts.total || 0);
 
         const choi = pts.choiagain || 0;
@@ -691,7 +760,9 @@
         rank++;
       });
       
-      if(html === '') html = '<div style="text-align:center; padding: 20px;">등록된 유저 정보가 없거나, 아직 포인트를 획득한 유저가 없습니다.</div>';
+      if(html === '') html = isPrev
+        ? `<div style="text-align:center; padding: 20px; color: var(--text-muted);">${periodLabel(prevKey)} 랭킹 기록이 없습니다.</div>`
+        : '<div style="text-align:center; padding: 20px;">등록된 유저 정보가 없거나, 아직 포인트를 획득한 유저가 없습니다.</div>';
       
       rankingListEl.innerHTML = html;
       rankingCache[cacheKey] = { time: now, html: html };
@@ -700,6 +771,22 @@
       console.error(error);
       rankingListEl.innerHTML = '<div style="color:var(--warn); text-align:center; padding: 20px;">순위를 불러오는 중 오류가 발생했습니다.</div>';
     }
+  }
+
+  rankingBtn.addEventListener('click', () => {
+    rankingModal.style.display = 'flex';
+    loadRanking();
+  });
+
+  [rankPeriodCurrentBtn, rankPeriodPrevBtn].forEach(btn => {
+    btn.addEventListener('click', () => {
+      const period = btn.dataset.period;
+      if (period === selectedRankPeriod) return;
+      selectedRankPeriod = period;
+      rankPeriodCurrentBtn.classList.toggle('is-active', period === 'current');
+      rankPeriodPrevBtn.classList.toggle('is-active', period === 'prev');
+      loadRanking();
+    });
   });
 
   rankingModalClose.addEventListener('click', () => { rankingModal.style.display = 'none'; });
@@ -1028,17 +1115,25 @@
     refreshTimerEl.textContent = `다음 갱신까지 ${String(Math.floor(totalSec/60)).padStart(2,'0')}:${String(totalSec%60).padStart(2,'0')}`;
   }
 
-  function startViewCountRefreshTimer(){
-    if(viewCountRefreshTimer) clearInterval(viewCountRefreshTimer);
-    viewCountRefreshTimer = setInterval(refreshViewCounts, VIEWCOUNT_REFRESH_MS);
+  function scheduleNextViewCountRefresh(){
+    if(viewCountRefreshTimer) clearTimeout(viewCountRefreshTimer);
     nextRefreshAt = Date.now() + VIEWCOUNT_REFRESH_MS;
+    viewCountRefreshTimer = setTimeout(async () => {
+      await refreshViewCounts();
+      scheduleNextViewCountRefresh();
+    }, VIEWCOUNT_REFRESH_MS);
+    updateRefreshCountdown();
+  }
+
+  function startViewCountRefreshTimer(){
+    scheduleNextViewCountRefresh();
     if(countdownDisplayTimer) clearInterval(countdownDisplayTimer);
     countdownDisplayTimer = setInterval(updateRefreshCountdown, 1000);
     refreshBtnEl.disabled = false; updateRefreshCountdown();
   }
 
   function stopViewCountRefreshTimer(){
-    if(viewCountRefreshTimer) clearInterval(viewCountRefreshTimer); viewCountRefreshTimer = null;
+    if(viewCountRefreshTimer) clearTimeout(viewCountRefreshTimer); viewCountRefreshTimer = null;
     if(countdownDisplayTimer) clearInterval(countdownDisplayTimer); countdownDisplayTimer = null;
     nextRefreshAt = null; refreshTimerEl.textContent = ''; refreshBtnEl.disabled = true;
   }
