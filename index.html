@@ -201,6 +201,15 @@
   .results-head h2{font-family:'Space Grotesk',sans-serif;font-size:14px;margin:0;color:var(--text);}
   .results-count{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--accent);background:var(--accent-dim);padding:3px 9px;border-radius:999px;}
   .results-head-left{display:flex;align-items:center;gap:10px;}
+  .tab-group{display:flex;gap:4px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:3px;}
+  .tab-btn{
+    font-family:'Noto Sans KR',sans-serif;font-size:12px;font-weight:600;color:var(--text-muted);
+    background:transparent;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;
+    transition:background .15s,color .15s;
+  }
+  .tab-btn:hover{color:var(--text);}
+  .tab-btn.active{background:var(--accent);color:#04121f;}
+  .panel.tab-disabled{opacity:.4;pointer-events:none;}
   .refresh-timer{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text-dim);white-space:nowrap;}
   .refresh-btn{
     display:flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;
@@ -332,7 +341,12 @@
 
   <div class="results-head">
     <div class="results-head-left">
-      <h2>리스트</h2>
+      <div class="tab-group" id="resultsTabGroup">
+        <button type="button" class="tab-btn active" data-tab="all">전체</button>
+        <button type="button" class="tab-btn" data-tab="achieved">달성 (1000+)</button>
+        <button type="button" class="tab-btn" data-tab="subscription">구독전용</button>
+        <button type="button" class="tab-btn" data-tab="age">연령제한</button>
+      </div>
       <!-- 리스트 전용 정렬 필터 추가 -->
       <select id="listSortOrder" style="background:var(--surface-2);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;outline:none;font-family:'Noto Sans KR',sans-serif;cursor:pointer;margin-left:8px;">
         <option value="newest">최신순</option>
@@ -888,42 +902,23 @@
   function setMeter(active){ meter.classList.toggle('active', active); }
   function setStatus(html){ statusText.innerHTML = html; }
 
-  // REVIEW(다시보기) 외에 명백히 VOD 본편이 아닌 타입만 걸러냄.
-  // '같이보기' 구간이 다시보기로 편집되는 과도기 영상은 file_type이 REVIEW가 아닐 수 있어
-  // 화이트리스트 대신 블랙리스트로 완화함. 새로운 타입값이 보이면 아래 목록에 추가하면 됨.
-  const EXCLUDED_FILE_TYPES = ['HIGHLIGHT', 'CLIP', 'PREVIEW', 'THUMBNAIL'];
-
+  // 6/1 이후 영상은 조건 없이 전부 불러옴. file_type/조회수 유무/연령제한/구독전용 여부로는
+  // 더 이상 제외하지 않고, 대신 각 영상에 플래그로 남겨서 필요하면 UI에서 표시만 함.
   function normalizeVodItem(raw){
     const ucc = raw.ucc || {};
     const fileType = ucc.file_type ?? ucc.fileType;
     const titleNo = String(raw.title_no ?? raw.titleNo ?? '');
-
-    if(fileType && EXCLUDED_FILE_TYPES.includes(String(fileType).toUpperCase())){
-      console.debug(`[제외:file_type] titleNo=${titleNo} file_type=${fileType}`);
-      return null;
-    }
-    if(fileType !== 'REVIEW'){
-      // 예상 못한 타입값 — 걸러내지 않고 통과시키되 콘솔에 기록해서 확인 가능하게 함
-      console.debug(`[통과:미확인 file_type] titleNo=${titleNo} file_type=${fileType}`);
-    }
     if(!titleNo) return null;
+
     const count = raw.count || {};
     const vodRead = count.vod_read_cnt ?? count.vodReadCnt;
-    if(vodRead === undefined || vodRead === null){
-      console.debug(`[제외:vod_read_cnt 없음] titleNo=${titleNo}`);
-      return null;
-    }
+    const hasViewCount = vodRead !== undefined && vodRead !== null;
     const basicRaw = count.read_cnt ?? count.readCnt ?? raw.read_cnt ?? raw.view_cnt ?? 0;
 
     const authNo = raw.authNo ?? raw.auth_no ?? 101;
     const isSubscriptionOnly = Number(authNo) !== 101;
     const grade = ucc.grade ?? ucc.gradeType ?? raw.grade ?? 0;
     const isAgeLimited = Number(grade) !== 0;
-
-    if(isAgeLimited || isSubscriptionOnly){
-      console.debug(`[제외:연령제한/구독전용] titleNo=${titleNo} grade=${grade} authNo=${authNo}`);
-      return null;
-    }
 
     return {
       titleNo,
@@ -932,7 +927,9 @@
       bbsNo: raw.bbs_no ?? raw.bbsNo ?? ucc.bbs_no ?? ucc.bbsNo ?? null,
       regDate: raw.reg_date ?? raw.regDate ?? null,
       basicCount: parseInt(basicRaw,10) || 0,
-      count: vodRead,
+      count: hasViewCount ? vodRead : 0,
+      fileType: fileType ?? null,
+      isAgeLimited, isSubscriptionOnly,
       title: raw.title_name ?? raw.titleName ?? raw.title ?? ucc.title ?? '제목없음',
       thumb: ucc.thumb ?? raw.thumb ?? '',
       vodUrl: `https://vod.sooplive.com/player/${titleNo}`,
@@ -955,11 +952,41 @@
     return items;
   }
 
+  /* ---- CORS 프록시 폴백 ----
+   * api.m.sooplive.com/station/video/a/view 는 외부 origin에 CORS를 허용하지 않아
+   * 브라우저에서 직접 fetch가 항상 차단됨. 아래 공개 프록시들을 순서대로 경유해서 우회함.
+   * ※ 공개 프록시는 제3자 서버를 거치므로 응답 지연/장애 가능성이 있고, 요청 내용이
+   *   해당 프록시 운영자에게 노출됨. 안정성이 중요하면 직접 운영하는 프록시 서버로 교체 권장.
+   */
+  const CORS_PROXY_BUILDERS = [
+    url => `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
+    url => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
+  ];
+
+  async function fetchWithCorsFallback(url, options){
+    // 1) 직접 요청 시도 (나중에 CORS가 허용되면 프록시 없이도 바로 동작)
+    try{
+      const res = await fetch(url, options);
+      if(res.ok) return res;
+    }catch(e){ /* CORS 등으로 네트워크 단계에서 막히면 프록시로 폴백 */ }
+
+    // 2) 공개 프록시들을 순서대로 시도
+    let lastErr = new Error('모든 요청 경로 실패');
+    for(const buildProxyUrl of CORS_PROXY_BUILDERS){
+      try{
+        const res = await fetch(buildProxyUrl(url), options);
+        if(res.ok) return res;
+        lastErr = new Error(`프록시 응답 오류 (HTTP ${res.status})`);
+      }catch(e){ lastErr = e; }
+    }
+    throw lastErr;
+  }
+
   async function fetchInfo(vod){
     const params = new URLSearchParams({
       nTitleNo: vod.titleNo, nStationNo: vod.stationNo || '', nBbsNo: vod.bbsNo || ''
     });
-    const res = await fetch(INFO_API, {
+    const res = await fetchWithCorsFallback(INFO_API, {
       method: 'POST',
       headers: { 'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8' },
       body: params.toString()
@@ -987,17 +1014,42 @@
     await Promise.all(Array.from({length: Math.min(concurrency, vods.length)}, worker));
   }
 
+  let resultsTab = 'all'; // 'all' | 'achieved' | 'subscription' | 'age'
+
   function getFiltered(){
-    const min = parseInt(minInput.value,10) || 0;
-    const max = parseInt(maxInput.value,10) || 0;
     const streamerSel = selectedStreamerFilter;
-    let filtered = store.filter(vod => {
-      if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
-      const dc = calcDisplayCount(vod);
-      if(dc < min || dc > max) return false;
-      if(deleteSoonOnly.checked && !computeDeletionWarning(vod).warn) return false;
-      return true;
-    });
+    let filtered;
+
+    if(resultsTab === 'achieved'){
+      // 달성 탭: 1000회 이상 도달한 영상만, 최소/최대 필터·삭제예정 필터는 무시
+      filtered = store.filter(vod => {
+        if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
+        return calcDisplayCount(vod) >= 1000;
+      });
+    } else if(resultsTab === 'subscription'){
+      // 구독전용 탭: 구독전용(authNo !== 101) 영상만
+      filtered = store.filter(vod => {
+        if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
+        return !!vod.isSubscriptionOnly;
+      });
+    } else if(resultsTab === 'age'){
+      // 연령제한 탭: 연령제한(grade !== 0) 영상만
+      filtered = store.filter(vod => {
+        if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
+        return !!vod.isAgeLimited;
+      });
+    } else {
+      const min = parseInt(minInput.value,10) || 0;
+      const max = parseInt(maxInput.value,10) || 0;
+      filtered = store.filter(vod => {
+        if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
+        if(vod.isSubscriptionOnly || vod.isAgeLimited) return false; // 전체 탭은 구독전용/연령제한 제외
+        const dc = calcDisplayCount(vod);
+        if(dc < min || dc > max) return false;
+        if(deleteSoonOnly.checked && !computeDeletionWarning(vod).warn) return false;
+        return true;
+      });
+    }
 
     const listSortVal = $('#listSortOrder').value;
     if (listSortVal === 'oldest') {
@@ -1034,6 +1086,8 @@
       else if(delWarn.daysLeft !== null){
         badge = `<span class="badge ${delWarn.warn ? 'warn':'pending'}">🗑 ${delWarn.daysLeft > 0 ? delWarn.daysLeft + '일 후' : '기한초과'}</span>`;
       }
+      const subBadge = vod.isSubscriptionOnly ? `<span class="badge pending" style="margin-left:4px;">🔒 구독전용</span>` : '';
+      const ageBadge = vod.isAgeLimited ? `<span class="badge warn" style="margin-left:4px;">🔞 연령제한</span>` : '';
       
       const safeTitle = (vod.title || '제목없음').replace(/</g,'&lt;');
       const isPlaying = openPlayers.some(p => p.titleNo === vod.titleNo);
@@ -1065,7 +1119,7 @@
             <span class="list-count" style="color:${dc < 1000 ? 'var(--warn)' : 'var(--good)'}">👁 ${dc.toLocaleString()}</span>
             ${deltaHtml}
             <span class="list-date">${fmtDate(vod.regDate)}</span>
-            ${badge}${playingTag}
+            ${badge}${subBadge}${ageBadge}${playingTag}
           </div>
         </div>`;
     }).join('');
@@ -1350,6 +1404,17 @@
   [minInput, maxInput, deleteSoonOnly].forEach(el => el.addEventListener('input', render));
   deleteSoonOnly.addEventListener('change', render);
   $('#listSortOrder').addEventListener('change', render);
+
+  $('#resultsTabGroup').addEventListener('click', e => {
+    const btn = e.target.closest('.tab-btn');
+    if(!btn) return;
+    resultsTab = btn.dataset.tab;
+    $('#resultsTabGroup').querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+    // 달성 탭에서는 최소/최대/삭제예정 필터가 의미없으므로 흐리게 표시
+    const filterPanel = $('#minCount').closest('.panel');
+    if(filterPanel) filterPanel.classList.toggle('tab-disabled', resultsTab !== 'all');
+    render();
+  });
 
   renderStreamerList();
   FIXED_STREAMER_IDS.forEach(fetchStreamerProfile);
