@@ -1176,17 +1176,25 @@
   // 재생(자동 채우기) 대상 풀: 리스트 표시(전체 탭)와 달리 구독전용/연령제한도 재생 후보에 포함시킴.
   // 스트리머 필터·최소/최대 조회수·삭제예정 필터는 그대로 적용.
   function getPlayablePool(){
-    const streamerSel = selectedStreamerFilter;
-    const min = parseInt(minInput.value,10) || 0;
-    const max = parseInt(maxInput.value,10) || 0;
-    return store.filter(vod => {
-      if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
-      const dc = calcDisplayCount(vod);
-      if(dc < min || dc > max) return false;
-      if(deleteSoonOnly.checked && !computeDeletionWarning(vod).warn) return false;
-      return true;
-    });
-  }
+  const streamerSel = selectedStreamerFilter;
+  const min = parseInt(minInput.value,10) || 0;
+  const max = parseInt(maxInput.value,10) || 0;
+  return store.filter(vod => {
+    if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
+    
+    // [추가] 구독전용 및 연령제한 영상 제외
+    if (vod.isSubscriptionOnly || vod.isAgeLimited) return false;
+    
+    const dc = calcDisplayCount(vod);
+    
+    // [추가] 조회수 1000회 달성 영상 제외
+    if (dc >= 1000) return false;
+
+    if(dc < min || dc > max) return false;
+    if(deleteSoonOnly.checked && !computeDeletionWarning(vod).warn) return false;
+    return true;
+  });
+}
 
   // 1분 자동 갱신 및 영상 교체 필터
   function getSortedAvailableVods() {
@@ -1386,9 +1394,15 @@
     const n = Math.max(0, Math.min(MAX_PLAYERS, parseInt(playCountInput.value, 10) || 0));
     if(n === 0) return;
     
-    let desired = Array.from(selectedManualVods.values()).slice(0, n);
-    const needed = n - desired.length;
+    // [추가] 수동 선택된 영상 중에서도 구독전용, 연령제한, 1000회 이상 영상은 재생에서 제외
+    let desired = Array.from(selectedManualVods.values()).filter(manualVod => {
+      const targetVod = store.find(v => v.titleNo === manualVod.titleNo);
+      if (!targetVod) return false;
+      if (targetVod.isSubscriptionOnly || targetVod.isAgeLimited || calcDisplayCount(targetVod) >= 1000) return false;
+      return true;
+    }).slice(0, n);
     
+    const needed = n - desired.length;    
     if (needed > 0) {
       const sortedAvailable = getSortedAvailableVods();
       const available = sortedAvailable.filter(v => !selectedManualVods.has(v.titleNo));
