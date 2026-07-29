@@ -888,15 +888,31 @@
   function setMeter(active){ meter.classList.toggle('active', active); }
   function setStatus(html){ statusText.innerHTML = html; }
 
+  // REVIEW(다시보기) 외에 명백히 VOD 본편이 아닌 타입만 걸러냄.
+  // '같이보기' 구간이 다시보기로 편집되는 과도기 영상은 file_type이 REVIEW가 아닐 수 있어
+  // 화이트리스트 대신 블랙리스트로 완화함. 새로운 타입값이 보이면 아래 목록에 추가하면 됨.
+  const EXCLUDED_FILE_TYPES = ['HIGHLIGHT', 'CLIP', 'PREVIEW', 'THUMBNAIL'];
+
   function normalizeVodItem(raw){
     const ucc = raw.ucc || {};
     const fileType = ucc.file_type ?? ucc.fileType;
-    if(fileType !== 'REVIEW') return null;
     const titleNo = String(raw.title_no ?? raw.titleNo ?? '');
+
+    if(fileType && EXCLUDED_FILE_TYPES.includes(String(fileType).toUpperCase())){
+      console.debug(`[제외:file_type] titleNo=${titleNo} file_type=${fileType}`);
+      return null;
+    }
+    if(fileType !== 'REVIEW'){
+      // 예상 못한 타입값 — 걸러내지 않고 통과시키되 콘솔에 기록해서 확인 가능하게 함
+      console.debug(`[통과:미확인 file_type] titleNo=${titleNo} file_type=${fileType}`);
+    }
     if(!titleNo) return null;
     const count = raw.count || {};
     const vodRead = count.vod_read_cnt ?? count.vodReadCnt;
-    if(vodRead === undefined || vodRead === null) return null;
+    if(vodRead === undefined || vodRead === null){
+      console.debug(`[제외:vod_read_cnt 없음] titleNo=${titleNo}`);
+      return null;
+    }
     const basicRaw = count.read_cnt ?? count.readCnt ?? raw.read_cnt ?? raw.view_cnt ?? 0;
 
     const authNo = raw.authNo ?? raw.auth_no ?? 101;
@@ -904,7 +920,10 @@
     const grade = ucc.grade ?? ucc.gradeType ?? raw.grade ?? 0;
     const isAgeLimited = Number(grade) !== 0;
 
-    if(isAgeLimited || isSubscriptionOnly) return null;
+    if(isAgeLimited || isSubscriptionOnly){
+      console.debug(`[제외:연령제한/구독전용] titleNo=${titleNo} grade=${grade} authNo=${authNo}`);
+      return null;
+    }
 
     return {
       titleNo,
