@@ -1176,25 +1176,22 @@
   // 재생(자동 채우기) 대상 풀: 리스트 표시(전체 탭)와 달리 구독전용/연령제한도 재생 후보에 포함시킴.
   // 스트리머 필터·최소/최대 조회수·삭제예정 필터는 그대로 적용.
   function getPlayablePool(){
-  const streamerSel = selectedStreamerFilter;
-  const min = parseInt(minInput.value,10) || 0;
-  const max = parseInt(maxInput.value,10) || 0;
-  return store.filter(vod => {
-    if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
-    
-    // [추가] 구독전용 및 연령제한 영상 제외
-    if (vod.isSubscriptionOnly || vod.isAgeLimited) return false;
-    
-    const dc = calcDisplayCount(vod);
-    
-    // [추가] 조회수 1000회 달성 영상 제외
-    if (dc >= 1000) return false;
+    const streamerSel = selectedStreamerFilter;
+    const min = parseInt(minInput.value,10) || 0;
+    const max = parseInt(maxInput.value,10) || 0;
+    return store.filter(vod => {
+      if(streamerSel !== 'all' && vod.userId !== streamerSel) return false;
+      
+      const dc = calcDisplayCount(vod);
+      
+      // [추가] 조회수 1000회 달성 영상 제외
+      if (dc >= 1000) return false;
 
-    if(dc < min || dc > max) return false;
-    if(deleteSoonOnly.checked && !computeDeletionWarning(vod).warn) return false;
-    return true;
-  });
-}
+      if(dc < min || dc > max) return false;
+      if(deleteSoonOnly.checked && !computeDeletionWarning(vod).warn) return false;
+      return true;
+    });
+  }
 
   // 1분 자동 갱신 및 영상 교체 필터
   function getSortedAvailableVods() {
@@ -1270,10 +1267,12 @@
       if (openPlayers.length > 0) {
         let needsUpdate = false;
         const keepPlayers = [];
-        const currentFiltered = getFiltered(); 
-
+        
         openPlayers.forEach(p => {
-          const stillValid = currentFiltered.some(v => v.titleNo === p.titleNo);
+          // [수정] 현재 필터된 탭 목록이 아닌, 전체 데이터에서 1000회 미만인지만 확인
+          const targetVod = store.find(v => v.titleNo === p.titleNo);
+          const stillValid = targetVod && calcDisplayCount(targetVod) < 1000;
+          
           if (stillValid) {
             keepPlayers.push(p);
           } else {
@@ -1394,11 +1393,11 @@
     const n = Math.max(0, Math.min(MAX_PLAYERS, parseInt(playCountInput.value, 10) || 0));
     if(n === 0) return;
     
-    // [추가] 수동 선택된 영상 중에서도 구독전용, 연령제한, 1000회 이상 영상은 재생에서 제외
+    // [수정] 수동 선택된 영상 중 1000회 이상 영상만 재생에서 제외
     let desired = Array.from(selectedManualVods.values()).filter(manualVod => {
       const targetVod = store.find(v => v.titleNo === manualVod.titleNo);
       if (!targetVod) return false;
-      if (targetVod.isSubscriptionOnly || targetVod.isAgeLimited || calcDisplayCount(targetVod) >= 1000) return false;
+      if (calcDisplayCount(targetVod) >= 1000) return false;
       return true;
     }).slice(0, n);
     
