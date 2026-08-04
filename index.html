@@ -284,7 +284,7 @@
     <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;">
       <div class="streamer-list" id="streamerList" style="margin:0;flex:1 1 auto;"></div>
       <div style="display:flex; gap:8px; align-items:center;">
-        <button class="btn-ghost" id="rankingBtn" style="padding: 9px 14px;">🏆 순위 보기</button>
+        <button class="btn-ghost" id="rankingBtn" style="padding: 9px 14px;">📊 이번달 통계</button>
         <button class="btn-primary" id="fetchBtn" style="margin-left:0;flex-shrink:0;">조회 시작 ▶</button>
       </div>
     </div>
@@ -410,23 +410,46 @@
   </div>
 </div>
 
-<!-- Ranking Modal -->
+<!-- Monthly Stats Modal -->
 <div class="modal-overlay" id="rankingModal">
-  <div class="modal-content" style="width: 540px; flex-direction: column;">
+  <div class="modal-content" style="width: 560px; flex-direction: column;">
     <button class="modal-close" id="rankingModalClose">✕</button>
     <div class="modal-pane" style="padding-bottom: 16px; border-bottom: 1px solid var(--border); gap: 12px;">
       <h3 class="modal-title" style="margin: 0; font-size: 18px; display:flex; align-items:center; gap:8px;">
-        <span id="rankTitleText">🏆 포인트 랭킹 (Top 10)</span>
-        <span style="font-size:12px; font-weight:400; color:var(--text-muted); background:var(--surface-2); padding:2px 8px; border-radius:4px;">10분마다 최신화</span>
+        <span id="rankTitleText">📊 이번달 통계</span>
+        <span style="font-size:12px; font-weight:400; color:var(--text-muted); background:var(--surface-2); padding:2px 8px; border-radius:4px;">1시간마다 최신화</span>
       </h3>
       <div style="display:flex; gap:6px;">
         <button class="btn-ghost rank-period-btn is-active" id="rankPeriodCurrentBtn" data-period="current" style="padding:6px 13px; font-size:12px;">이번달</button>
         <button class="btn-ghost rank-period-btn" id="rankPeriodPrevBtn" data-period="prev" style="padding:6px 13px; font-size:12px;">지난달</button>
       </div>
     </div>
-    <div class="modal-pane" style="padding-top: 0; overflow-y: auto; max-height: 60vh;">
+
+    <div class="modal-pane" style="padding-bottom: 14px;">
+      <div id="myStatsBox" style="display:none; background:var(--surface-2); border:1px solid var(--border); border-radius:8px; padding:14px 16px;">
+        <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">내 이번달 기록</div>
+        <div style="display:flex; gap:28px; flex-wrap:wrap;">
+          <div>
+            <div style="font-size:11px; color:var(--text-dim);">🔥 살린 영상</div>
+            <div id="myRevivedCount" style="font-size:20px; font-weight:700; color:var(--caution); font-family:'JetBrains Mono',monospace;">0건</div>
+          </div>
+          <div>
+            <div style="font-size:11px; color:var(--text-dim);">⏱ 누적 시청</div>
+            <div id="myWatchTime" style="font-size:20px; font-weight:700; color:var(--text); font-family:'JetBrains Mono',monospace;">0분</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-pane" style="padding-top: 0; overflow-y: auto; max-height: 46vh;">
+      <p class="panel-title" style="margin: 0 0 10px;">🙌 도움 주신분들 · 살린 영상 Top 10</p>
       <div id="rankingList" style="display:flex; flex-direction:column;">
         <div style="text-align:center; padding: 20px; color: var(--text-muted);">불러오는 중...</div>
+      </div>
+
+      <p class="panel-title" style="margin: 20px 0 10px;">▶ 영상을 재생 중인 닉네임</p>
+      <div id="liveViewerList" style="display:flex; flex-wrap:wrap; gap:6px; padding-bottom:6px;">
+        <div style="color:var(--text-muted); font-size:12.5px;">불러오는 중...</div>
       </div>
     </div>
   </div>
@@ -434,7 +457,7 @@
 
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.9.0/firebase-app.js";
-  import { getFirestore, doc, setDoc, getDoc, updateDoc, increment, collection, query, orderBy, limit, getDocs } from "https://www.gstatic.com/firebasejs/10.9.0/firebase-firestore.js";
+  import { getFirestore, doc, setDoc, getDoc, updateDoc, deleteDoc, increment, serverTimestamp, collection, query, orderBy, limit, getDocs } from "https://www.gstatic.com/firebasejs/10.9.0/firebase-firestore.js";
 
   // Firebase 설정
   const firebaseConfig = {
@@ -470,48 +493,65 @@
     const parts = key.split('-');
     return `${parseInt(parts[1], 10)}월`;
   }
-  const EMPTY_POINTS = { total: 0, choiagain: 0, dalta20: 0, daarung22: 0, kjhh0029: 0 };
+  const EMPTY_STATS = { total: 0, revived: 0, choiagain: 0, dalta20: 0, daarung22: 0, kjhh0029: 0 };
+  const STATS_SYNC_MS = 60 * 60 * 1000; // 1시간마다 DB 전송
 
-  /* ---- 유저 상태 및 포인트 타이머 로직 (쓰기 지연 최적화) ---- */
+  /* ---- 유저 상태 및 통계 타이머 로직 (쓰기 지연 최적화) ---- */
   let currentUser = null;
   
-  let pendingPoints = { total: 0 }; 
-  let pointAccumulateInterval = null;
-  let pointSyncInterval = null;
+  let pendingStats = { total: 0, revived: 0 };
+  let pendingRevivedEvents = []; // { titleNo, title, userId } — 다음 동기화 때 "도움 주신분들" 기록으로 남김
+  let statAccumulateInterval = null;
+  let statSyncInterval = null;
 
-  function updateUIWithPoints() {
+  function updateUIWithStats() {
     if(currentUser) {
-      const displayTotal = (currentUser.points.total || 0) + pendingPoints.total;
-      authBtn.innerHTML = `${currentUser.nickname}님 (로그아웃) <span class="user-points">${displayTotal}P</span>`;
+      const displayRevived = (currentUser.stats.revived || 0) + pendingStats.revived;
+      authBtn.innerHTML = `${currentUser.nickname}님 (로그아웃) <span class="user-points">🔥${displayRevived}</span>`;
     }
   }
 
-  async function syncPointsToDB() {
-    if (!currentUser || pendingPoints.total === 0) return;
+  async function syncStatsToDB() {
+    if (!currentUser) return;
+    if (pendingStats.total === 0 && pendingStats.revived === 0 && pendingRevivedEvents.length === 0) return;
 
     const updateObj = {};
-    for (let key in pendingPoints) {
-      if (pendingPoints[key] > 0) {
-        updateObj[`points.${key}`] = increment(pendingPoints[key]);
-        currentUser.points[key] = (currentUser.points[key] || 0) + pendingPoints[key];
+    for (let key in pendingStats) {
+      if (pendingStats[key] > 0) {
+        updateObj[`stats.${key}`] = increment(pendingStats[key]);
+        currentUser.stats[key] = (currentUser.stats[key] || 0) + pendingStats[key];
       }
     }
 
+    const events = pendingRevivedEvents;
+    pendingStats = { total: 0, revived: 0 };
+    pendingRevivedEvents = [];
+
     try {
-      await updateDoc(doc(db, "VOD뷰어", currentUser.id), updateObj);
-      pendingPoints = { total: 0 };
+      if (Object.keys(updateObj).length > 0) {
+        await updateDoc(doc(db, "VOD뷰어", currentUser.id), updateObj);
+      }
+      for (const ev of events) {
+        try {
+          await setDoc(doc(collection(db, "살린영상기록")), {
+            nickname: currentUser.nickname, userId: currentUser.id,
+            streamerId: ev.userId, titleNo: ev.titleNo, title: ev.title,
+            periodKey: getPeriodKey(), createdAt: serverTimestamp()
+          });
+        } catch (e) { console.error("살린 영상 기록 실패", e); }
+      }
     } catch (e) {
-      console.error("포인트 업데이트 실패", e);
+      console.error("통계 업데이트 실패", e);
     }
   }
 
-  /* ---- 월간 랭킹 초기화 (매월 1일 00시 KST, 로그인 시 및 시청 중 1분마다 체크) ---- */
+  /* ---- 월간 통계 초기화 (매월 1일 00시 KST, 로그인 시 및 시청 중 1분마다 체크) ---- */
   async function checkAndRolloverMonth() {
     if (!currentUser) return;
     const nowKey = getPeriodKey();
 
     if (!currentUser.periodKey) {
-      // 기존 유저에게 처음 도입되는 필드 — 지금까지의 포인트를 지난달 것으로 잘못 초기화하지 않도록 기록만 남김
+      // 기존 유저에게 처음 도입되는 필드 — 지금까지의 통계를 지난달 것으로 잘못 초기화하지 않도록 기록만 남김
       currentUser.periodKey = nowKey;
       try { await updateDoc(doc(db, "VOD뷰어", currentUser.id), { periodKey: nowKey }); } catch (e) { console.error("periodKey 초기화 실패", e); }
       return;
@@ -520,56 +560,76 @@
     if (currentUser.periodKey === nowKey) return;
 
     const prevKey = currentUser.periodKey;
-    const snapshot = { ...currentUser.points };
+    const snapshot = { ...currentUser.stats };
 
     try {
       await updateDoc(doc(db, "VOD뷰어", currentUser.id), {
         [`history.${prevKey}`]: snapshot,
-        points: { ...EMPTY_POINTS },
+        stats: { ...EMPTY_STATS },
         periodKey: nowKey
       });
-      currentUser.points = { ...EMPTY_POINTS };
+      currentUser.stats = { ...EMPTY_STATS };
       currentUser.periodKey = nowKey;
-      pendingPoints = { total: 0 };
-      updateUIWithPoints();
+      pendingStats = { total: 0, revived: 0 };
+      updateUIWithStats();
     } catch (e) {
-      console.error("월간 순위 초기화 실패", e);
+      console.error("월간 통계 초기화 실패", e);
     }
+  }
+
+  /* ---- 현재 시청 중인 닉네임 표시용 (실시간 라이브 뷰어) ---- */
+  async function upsertLiveViewer() {
+    if (!currentUser) return;
+    try {
+      await setDoc(doc(db, "현재시청자", currentUser.id), {
+        nickname: currentUser.nickname,
+        titles: openPlayers.map(p => p.title),
+        updatedAt: serverTimestamp()
+      });
+    } catch (e) { console.error("실시간 시청자 기록 실패", e); }
+  }
+
+  async function removeLiveViewer() {
+    if (!currentUser) return;
+    try { await deleteDoc(doc(db, "현재시청자", currentUser.id)); } catch (e) { /* 무시 */ }
   }
 
   function updatePointsTimer() {
     if (openPlayers.length > 0 && currentUser) {
-      
-      if (!pointAccumulateInterval) {
-        pointAccumulateInterval = setInterval(async () => {
+      upsertLiveViewer();
+
+      if (!statAccumulateInterval) {
+        statAccumulateInterval = setInterval(async () => {
           if(openPlayers.length === 0 || !currentUser) return;
           await checkAndRolloverMonth();
           if(openPlayers.length === 0 || !currentUser) return;
           
           openPlayers.forEach(p => {
-            pendingPoints.total++;
+            pendingStats.total++;
             if(p.userId) {
-              pendingPoints[p.userId] = (pendingPoints[p.userId] || 0) + 1;
+              pendingStats[p.userId] = (pendingStats[p.userId] || 0) + 1;
             }
           });
-          updateUIWithPoints();
-        }, 60000); // 1분마다 브라우저상 누적
+          updateUIWithStats();
+          upsertLiveViewer();
+        }, 60000); // 1분마다 브라우저상 누적 (시청 시간 및 실시간 시청자 갱신)
       }
 
-      if (!pointSyncInterval) {
-        pointSyncInterval = setInterval(syncPointsToDB, 600000); // 10분마다 DB 전송
+      if (!statSyncInterval) {
+        statSyncInterval = setInterval(syncStatsToDB, STATS_SYNC_MS);
       }
 
     } else {
-      if (pointAccumulateInterval) {
-        clearInterval(pointAccumulateInterval);
-        pointAccumulateInterval = null;
+      if (statAccumulateInterval) {
+        clearInterval(statAccumulateInterval);
+        statAccumulateInterval = null;
       }
-      if (pointSyncInterval) {
-        clearInterval(pointSyncInterval);
-        pointSyncInterval = null;
-        syncPointsToDB(); 
+      if (statSyncInterval) {
+        clearInterval(statSyncInterval);
+        statSyncInterval = null;
+        syncStatsToDB();
       }
+      removeLiveViewer();
     }
   }
 
@@ -595,8 +655,8 @@
       const snap = await getDoc(userRef);
       if (snap.exists()) return alert("이미 존재하는 아이디입니다.");
       
-      const initialPoints = { total: 0, choiagain: 0, dalta20: 0, daarung22: 0, kjhh0029: 0 };
-      await setDoc(userRef, { nickname: nick, id: id, password: pw, points: initialPoints, periodKey: getPeriodKey(), history: {} });
+      const initialStats = { total: 0, revived: 0, choiagain: 0, dalta20: 0, daarung22: 0, kjhh0029: 0 };
+      await setDoc(userRef, { nickname: nick, id: id, password: pw, stats: initialStats, periodKey: getPeriodKey(), history: {} });
       alert("가입이 완료되었습니다. 오른쪽 로그인 폼에서 로그인해주세요.");
       $('#regNickname').value = ''; $('#regId').value = ''; $('#regPw').value = '';
     } catch (error) {
@@ -624,33 +684,36 @@
 
       if (!isAutoLogin) alert(`${userData.nickname}님 환영합니다!`);
       
-      const dbPoints = userData.points || {};
-      const totalPoints = typeof dbPoints === 'number' ? dbPoints : (dbPoints.total || 0);
+      const dbStats = userData.stats || userData.points || {};
+      const totalStat = typeof dbStats === 'number' ? dbStats : (dbStats.total || 0);
 
       currentUser = { 
         id: id, 
         nickname: userData.nickname, 
         periodKey: userData.periodKey || null,
-        points: {
-          total: totalPoints,
-          choiagain: dbPoints.choiagain || 0,
-          dalta20: dbPoints.dalta20 || 0,
-          daarung22: dbPoints.daarung22 || 0,
-          kjhh0029: dbPoints.kjhh0029 || 0
+        history: userData.history || {},
+        stats: {
+          total: totalStat,
+          revived: dbStats.revived || 0,
+          choiagain: dbStats.choiagain || 0,
+          dalta20: dbStats.dalta20 || 0,
+          daarung22: dbStats.daarung22 || 0,
+          kjhh0029: dbStats.kjhh0029 || 0
         } 
       };
 
       await checkAndRolloverMonth();
 
       localStorage.setItem(AUTO_LOGIN_KEY, id);
-      updateUIWithPoints();
+      updateUIWithStats();
       authModal.style.display = 'none';
       updatePointsTimer();
 
       authBtn.onclick = async () => {
         if(currentUser) {
             if(confirm("로그아웃 하시겠습니까?")) {
-                if (pendingPoints.total > 0) await syncPointsToDB(); 
+                await syncStatsToDB();
+                await removeLiveViewer();
                 
                 currentUser = null;
                 localStorage.removeItem(AUTO_LOGIN_KEY); 
@@ -680,38 +743,57 @@
   });
 
 
-  /* ---- 순위(랭킹) 기능 모달 연동 (Top 10 제한, 10분 캐시, 이번달/지난달 전환) ---- */
+  /* ---- 이번달 통계 모달 연동 (내 기록 + 도움 주신분들 + 실시간 재생 닉네임) ---- */
   const rankingBtn = $('#rankingBtn');
   const rankingModal = $('#rankingModal');
   const rankingModalClose = $('#rankingModalClose');
   const rankingListEl = $('#rankingList');
   const rankPeriodCurrentBtn = $('#rankPeriodCurrentBtn');
   const rankPeriodPrevBtn = $('#rankPeriodPrevBtn');
-  const rankingCache = {}; 
+  const myStatsBox = $('#myStatsBox');
+  const myRevivedCountEl = $('#myRevivedCount');
+  const myWatchTimeEl = $('#myWatchTime');
+  const liveViewerListEl = $('#liveViewerList');
+  const statsCache = {};
   let selectedRankPeriod = 'current'; // 'current' | 'prev'
 
-  async function loadRanking() {
+  function fmtMinutes(min) {
+    if (min < 60) return `${min}분`;
+    const h = Math.floor(min / 60), m = min % 60;
+    return m > 0 ? `${h}시간 ${m}분` : `${h}시간`;
+  }
+
+  function updateMyStatsBox() {
+    const isPrev = selectedRankPeriod === 'prev';
+    if (!currentUser) { myStatsBox.style.display = 'none'; return; }
+
+    let revived, watchMin;
+    if (isPrev) {
+      const prevKey = getPrevPeriodKey();
+      const snap = (currentUser.history || {})[prevKey] || {};
+      revived = snap.revived || 0;
+      watchMin = snap.total || 0;
+    } else {
+      revived = (currentUser.stats.revived || 0) + pendingStats.revived;
+      watchMin = (currentUser.stats.total || 0) + pendingStats.total;
+    }
+    myStatsBox.style.display = 'block';
+    myRevivedCountEl.textContent = `${revived}건`;
+    myWatchTimeEl.textContent = fmtMinutes(watchMin);
+  }
+
+  async function loadHelpersRanking() {
     const nowKey = getPeriodKey();
     const prevKey = getPrevPeriodKey();
     const isPrev = selectedRankPeriod === 'prev';
 
-    let titleText = isPrev
-      ? `🏆 종합 포인트 랭킹 (Top 10) · ${periodLabel(prevKey)}`
-      : `🏆 종합 포인트 랭킹 (Top 10) · ${periodLabel(nowKey)}`;
-    if (selectedStreamerFilter !== 'all') {
-      const s = streamers.find(s => s.id === selectedStreamerFilter);
-      const nick = s ? (s.nickname || s.id) : selectedStreamerFilter;
-      titleText = isPrev
-        ? `🏆 ${nick} 포인트 랭킹 (Top 10) · ${periodLabel(prevKey)}`
-        : `🏆 ${nick} 포인트 랭킹 (Top 10) · ${periodLabel(nowKey)}`;
-    }
-    $('#rankTitleText').textContent = titleText;
+    $('#rankTitleText').textContent = `📊 ${isPrev ? periodLabel(prevKey) : periodLabel(nowKey)} 통계`;
 
     const now = Date.now();
-    const cacheKey = `${selectedRankPeriod}_${selectedStreamerFilter}`;
-    const cache = rankingCache[cacheKey];
+    const cacheKey = `${selectedRankPeriod}`;
+    const cache = statsCache[cacheKey];
 
-    // 10분 이내 조회 기록이 있으면 캐시 사용
+    // 10분 이내 조회 기록이 있으면 캐시 사용 (실제 DB 전송은 1시간마다 이뤄짐)
     if (cache && (now - cache.time < 600000)) {
       rankingListEl.innerHTML = cache.html;
       return;
@@ -720,82 +802,78 @@
     rankingListEl.innerHTML = '<div style="text-align:center; padding: 20px; color: var(--text-muted);">불러오는 중...</div>';
 
     try {
-      const pointsField = isPrev ? `history.${prevKey}` : 'points';
-      const orderField = selectedStreamerFilter === 'all' ? `${pointsField}.total` : `${pointsField}.${selectedStreamerFilter}`;
-      // limit(10)으로 변경하여 상위 10개만 불러오도록 설정
+      const statsField = isPrev ? `history.${prevKey}` : 'stats';
+      const orderField = `${statsField}.revived`;
       const q = query(collection(db, "VOD뷰어"), orderBy(orderField, "desc"), limit(10));
       const querySnapshot = await getDocs(q);
-      
+
       let html = '';
       let rank = 1;
       querySnapshot.forEach((doc) => {
         const data = doc.data();
-        const pts = (isPrev ? (data.history || {})[prevKey] : data.points) || {};
-        const total = typeof pts === 'number' ? pts : (pts.total || 0);
-
-        const choi = pts.choiagain || 0;
-        const dalta = pts.dalta20 || 0;
-        const daa = pts.daarung22 || 0;
-        const kana = pts.kjhh0029 || 0;
-
-        let targetPoint = 0;
-        let pointText = '';
-        let detailHtml = '';
-
-        if (selectedStreamerFilter === 'all') {
-          targetPoint = total;
-          pointText = `총 ${total} P`;
-          detailHtml = `
-            <div style="font-size: 11.5px; color: var(--text-dim); margin-left: 36px; margin-top: 8px; display:flex; gap: 10px;">
-              <span><span style="color:#f472b6;">최또:</span> ${choi}</span>|
-              <span><span style="color:#eab308;">달타:</span> ${dalta}</span>|
-              <span><span style="color:#3aa0ff;">다룽:</span> ${daa}</span>|
-              <span><span style="color:#f97316;">카나시:</span> ${kana}</span>
-            </div>
-          `;
-        } else {
-          targetPoint = pts[selectedStreamerFilter] || 0;
-          pointText = `${targetPoint} P`; 
-        }
-
-        if (targetPoint < 1) return;
+        const s = (isPrev ? (data.history || {})[prevKey] : data.stats) || {};
+        const revived = s.revived || 0;
+        if (revived < 1) return;
 
         let rankIcon = `<strong>${rank}</strong>.`;
-        if(rank === 1) rankIcon = '🥇';
-        else if(rank === 2) rankIcon = '🥈';
-        else if(rank === 3) rankIcon = '🥉';
+        if (rank === 1) rankIcon = '🥇';
+        else if (rank === 2) rankIcon = '🥈';
+        else if (rank === 3) rankIcon = '🥉';
 
         html += `
-          <div style="display:flex; flex-direction:column; padding: 14px 6px; border-bottom: 1px solid var(--border);">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <div style="font-size: 14px; color: var(--text);">
-                <span style="display:inline-block; width: 28px; text-align:center; margin-right: 8px;">${rankIcon}</span>
-                ${data.nickname} <span style="font-size: 11px; color: var(--text-muted);">(@${data.id})</span>
-              </div>
-              <div style="color:var(--caution); font-family:'JetBrains Mono', monospace; font-weight:700;">${pointText}</div>
+          <div style="display:flex; justify-content:space-between; align-items:center; padding: 12px 6px; border-bottom: 1px solid var(--border);">
+            <div style="font-size: 14px; color: var(--text);">
+              <span style="display:inline-block; width: 28px; text-align:center; margin-right: 8px;">${rankIcon}</span>
+              ${data.nickname} <span style="font-size: 11px; color: var(--text-muted);">(@${data.id})</span>
             </div>
-            ${detailHtml}
+            <div style="color:var(--caution); font-family:'JetBrains Mono', monospace; font-weight:700;">🔥 ${revived}건</div>
           </div>
         `;
         rank++;
       });
-      
-      if(html === '') html = isPrev
-        ? `<div style="text-align:center; padding: 20px; color: var(--text-muted);">${periodLabel(prevKey)} 랭킹 기록이 없습니다.</div>`
-        : '<div style="text-align:center; padding: 20px;">등록된 유저 정보가 없거나, 아직 포인트를 획득한 유저가 없습니다.</div>';
-      
+
+      if (html === '') html = isPrev
+        ? `<div style="text-align:center; padding: 20px; color: var(--text-muted);">${periodLabel(prevKey)} 기록이 없습니다.</div>`
+        : '<div style="text-align:center; padding: 20px;">아직 살린 영상 기록이 없습니다.</div>';
+
       rankingListEl.innerHTML = html;
-      rankingCache[cacheKey] = { time: now, html: html };
+      statsCache[cacheKey] = { time: now, html: html };
 
     } catch (error) {
       console.error(error);
-      rankingListEl.innerHTML = '<div style="color:var(--warn); text-align:center; padding: 20px;">순위를 불러오는 중 오류가 발생했습니다.</div>';
+      rankingListEl.innerHTML = '<div style="color:var(--warn); text-align:center; padding: 20px;">통계를 불러오는 중 오류가 발생했습니다.</div>';
     }
+  }
+
+  async function loadLiveViewers() {
+    liveViewerListEl.innerHTML = '<div style="color:var(--text-muted); font-size:12.5px;">불러오는 중...</div>';
+    try {
+      const querySnapshot = await getDocs(collection(db, "현재시청자"));
+      const nicknames = [];
+      const staleMs = 3 * 60 * 1000; // 1분 주기 갱신 기준, 3분 넘게 갱신 없으면 탭을 닫은 것으로 간주
+      querySnapshot.forEach(doc => {
+        const data = doc.data();
+        const updatedAtMs = data.updatedAt && typeof data.updatedAt.toMillis === 'function' ? data.updatedAt.toMillis() : 0;
+        if (data.nickname && (Date.now() - updatedAtMs) < staleMs) nicknames.push(data.nickname);
+      });
+      liveViewerListEl.innerHTML = nicknames.length > 0
+        ? nicknames.map(n => `<span style="background:var(--surface-2); border:1px solid var(--border); border-radius:999px; padding:5px 12px; font-size:12.5px; color:var(--text);">▶ ${n}</span>`).join('')
+        : '<div style="color:var(--text-muted); font-size:12.5px;">지금 재생 중인 사람이 없습니다.</div>';
+    } catch (error) {
+      console.error(error);
+      liveViewerListEl.innerHTML = '<div style="color:var(--warn); font-size:12.5px;">불러오지 못했습니다.</div>';
+    }
+  }
+
+  function loadStatsModal() {
+    updateMyStatsBox();
+    loadHelpersRanking();
+    loadLiveViewers();
   }
 
   rankingBtn.addEventListener('click', () => {
     rankingModal.style.display = 'flex';
-    loadRanking();
+    loadStatsModal();
   });
 
   [rankPeriodCurrentBtn, rankPeriodPrevBtn].forEach(btn => {
@@ -805,7 +883,8 @@
       selectedRankPeriod = period;
       rankPeriodCurrentBtn.classList.toggle('is-active', period === 'current');
       rankPeriodPrevBtn.classList.toggle('is-active', period === 'prev');
-      loadRanking();
+      updateMyStatsBox();
+      loadHelpersRanking();
     });
   });
 
@@ -1262,6 +1341,13 @@
           vod.count = fresh.count; vod.basicCount = fresh.basicCount;
           const newDc = calcDisplayCount(vod);
           vod.viewDelta = newDc - prevDc;
+
+          // 재생 중이던 영상이 이번 갱신으로 1000회를 넘겼다면 "살린 영상"으로 집계
+          if (currentUser && prevDc < 1000 && newDc >= 1000 && openPlayers.some(p => p.titleNo === vod.titleNo)) {
+            pendingStats.revived++;
+            pendingRevivedEvents.push({ titleNo: vod.titleNo, title: vod.title || '제목없음', userId: vod.userId });
+            updateUIWithStats();
+          }
         }
       });
       
@@ -1447,6 +1533,8 @@
     if(filterPanel) filterPanel.classList.toggle('tab-disabled', resultsTab !== 'all');
     render();
   });
+
+  window.addEventListener('pagehide', () => { if (currentUser && openPlayers.length > 0) removeLiveViewer(); });
 
   renderStreamerList();
   FIXED_STREAMER_IDS.forEach(fetchStreamerProfile);
