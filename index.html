@@ -821,12 +821,11 @@
         else if (rank === 3) rankIcon = '🥉';
 
         html += `
-          <div style="display:flex; justify-content:space-between; align-items:center; padding: 12px 6px; border-bottom: 1px solid var(--border);">
+          <div style="display:flex; align-items:center; padding: 12px 6px; border-bottom: 1px solid var(--border);">
             <div style="font-size: 14px; color: var(--text);">
               <span style="display:inline-block; width: 28px; text-align:center; margin-right: 8px;">${rankIcon}</span>
               ${data.nickname} <span style="font-size: 11px; color: var(--text-muted);">(@${data.id})</span>
             </div>
-            <div style="color:var(--caution); font-family:'JetBrains Mono', monospace; font-weight:700;">🔥 ${revived}건</div>
           </div>
         `;
         rank++;
