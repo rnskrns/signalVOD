@@ -446,11 +446,6 @@
       <div id="rankingList" style="display:flex; flex-direction:column;">
         <div style="text-align:center; padding: 20px; color: var(--text-muted);">불러오는 중...</div>
       </div>
-
-      <p class="panel-title" style="margin: 20px 0 10px;">▶ 영상을 재생 중인 닉네임</p>
-      <div id="liveViewerList" style="display:flex; flex-wrap:wrap; gap:6px; padding-bottom:6px;">
-        <div style="color:var(--text-muted); font-size:12.5px;">불러오는 중...</div>
-      </div>
     </div>
   </div>
 </div>
@@ -596,7 +591,6 @@
 
   function updatePointsTimer() {
     if (openPlayers.length > 0 && currentUser) {
-      upsertLiveViewer();
 
       if (!statAccumulateInterval) {
         statAccumulateInterval = setInterval(async () => {
@@ -611,7 +605,6 @@
             }
           });
           updateUIWithStats();
-          upsertLiveViewer();
         }, 60000); // 1분마다 브라우저상 누적 (시청 시간 및 실시간 시청자 갱신)
       }
 
@@ -629,7 +622,6 @@
         statSyncInterval = null;
         syncStatsToDB();
       }
-      removeLiveViewer();
     }
   }
 
@@ -864,12 +856,10 @@
     }
   }
 
-  function loadStatsModal() {
-    updateMyStatsBox();
-    loadHelpersRanking();
-    loadLiveViewers();
-  }
-
+function loadStatsModal() {
+  updateMyStatsBox();
+  loadHelpersRanking();
+}
   rankingBtn.addEventListener('click', () => {
     rankingModal.style.display = 'flex';
     loadStatsModal();
